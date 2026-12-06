@@ -156,23 +156,31 @@ class DownloadJobRunner(
             val finalMp4 = File(jobTempDir, "final_${canonical.shortcode}.mp4")
             val dlStartNs = SystemClock.elapsedRealtimeNanos()
 
+            suspend fun downloadProgressive(
+                url: String,
+                headers: Map<String, String>,
+                stageName: String,
+                startNs: Long,
+            ) {
+                val dlResult = container.chunkDownloader.download(
+                    url = url,
+                    headers = headers,
+                    destFile = finalMp4,
+                ) { downloaded, total ->
+                    val pct = if (total > 0L) ((downloaded * 100L) / total).toInt() else null
+                    emitThrottledProgress("Downloading…", formatProgressText(downloaded, total), pct, pct == null)
+                }
+                ReelLog.stage(
+                    jobId,
+                    stageName,
+                    elapsedSinceNs(startNs),
+                    "bytes=${dlResult.bytesWritten} chunks=${dlResult.chunkCount} mode=progressive",
+                )
+            }
+
             when (media) {
                 is ResolvedMedia.Progressive -> {
-                    val dlResult = container.chunkDownloader.download(
-                        url = media.url,
-                        headers = media.headers,
-                        destFile = finalMp4,
-                    ) { downloaded, total ->
-                        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt() else null
-                        val sizeText = formatProgressText(downloaded, total)
-                        emitThrottledProgress("Downloading…", sizeText, pct, pct == null)
-                    }
-                    ReelLog.stage(
-                        jobId,
-                        "download",
-                        elapsedSinceNs(dlStartNs),
-                        "bytes=${dlResult.bytesWritten} chunks=${dlResult.chunkCount} mode=progressive",
-                    )
+                    downloadProgressive(media.url, media.headers, "download", dlStartNs)
                 }
 
                 is ResolvedMedia.DashMux -> {
@@ -232,20 +240,11 @@ class DownloadJobRunner(
                         )
                         videoPart.delete()
                         audioPart.delete()
-                        val fbStartNs = SystemClock.elapsedRealtimeNanos()
-                        val fbRes = container.chunkDownloader.download(
-                            url = fallback.url,
-                            headers = fallback.headers,
-                            destFile = finalMp4,
-                        ) { downloaded, total ->
-                            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt() else null
-                            emitThrottledProgress("Downloading…", formatProgressText(downloaded, total), pct, pct == null)
-                        }
-                        ReelLog.stage(
-                            jobId,
+                        downloadProgressive(
+                            fallback.url,
+                            fallback.headers,
                             "download_fallback",
-                            elapsedSinceNs(fbStartNs),
-                            "bytes=${fbRes.bytesWritten} chunks=${fbRes.chunkCount} mode=progressive",
+                            SystemClock.elapsedRealtimeNanos(),
                         )
                     }
                 }

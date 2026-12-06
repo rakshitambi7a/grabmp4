@@ -4,7 +4,6 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import com.reelgrab.app.util.ReelLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -43,7 +42,6 @@ object MediaMuxerHelper {
                 audioExtractor.selectTrack(it)
                 audioExtractor.getTrackFormat(it)
             }
-            ReelLog.info("mux", "videoFormat=$videoFormat audioFormat=$audioFormat")
 
             val muxerInstance = MediaMuxer(
                 outputFile.absolutePath,
