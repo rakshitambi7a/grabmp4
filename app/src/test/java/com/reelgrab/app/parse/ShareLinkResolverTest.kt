@@ -1,6 +1,6 @@
 package com.reelgrab.app.parse
 
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
@@ -27,7 +27,7 @@ class ShareLinkResolverTest {
     }
 
     @Test
-    fun `follows HEAD redirect to canonical reel url without downloading body`() = runTest {
+    fun `follows HEAD redirect to canonical reel url without downloading body`() = runBlocking {
         server.enqueue(
             MockResponse.Builder()
                 .code(302)
@@ -46,7 +46,7 @@ class ShareLinkResolverTest {
     }
 
     @Test
-    fun `falls back to minimal GET when HEAD returns 405 and resolves login next redirect`() = runTest {
+    fun `falls back to minimal GET when HEAD returns 405 and resolves login next redirect`() = runBlocking {
         server.enqueue(MockResponse.Builder().code(405).build())
         server.enqueue(
             MockResponse.Builder()
