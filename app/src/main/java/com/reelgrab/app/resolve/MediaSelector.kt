@@ -25,6 +25,7 @@ sealed interface ResolvedMedia {
     val headers: Map<String, String>
     val width: Int
     val height: Int
+    val modeLabel: String
 
     data class Progressive(
         val url: String,
@@ -33,7 +34,9 @@ sealed interface ResolvedMedia {
         val bitrateBps: Long,
         override val source: String,
         override val headers: Map<String, String>,
-    ) : ResolvedMedia
+    ) : ResolvedMedia {
+        override val modeLabel: String get() = "progressive"
+    }
 
     data class DashMux(
         val videoUrl: String,
@@ -44,7 +47,9 @@ sealed interface ResolvedMedia {
         val audioBitrateBps: Long,
         override val source: String,
         override val headers: Map<String, String>,
-    ) : ResolvedMedia
+    ) : ResolvedMedia {
+        override val modeLabel: String get() = "dash"
+    }
 }
 
 /**

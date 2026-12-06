@@ -138,7 +138,7 @@ class DownloadJobRunner(
                         jobId,
                         "resolve",
                         resolveElapsedMs,
-                        "extractor=${resolvedOutcome.extractorUsed} res=${resolvedOutcome.media.width}x${resolvedOutcome.media.height} type=${resolvedOutcome.media.javaClass.simpleName}",
+                        "extractor=${resolvedOutcome.extractorUsed} res=${resolvedOutcome.media.width}x${resolvedOutcome.media.height} mode=${resolvedOutcome.media.modeLabel}",
                     )
                     resolvedOutcome.media
                 }

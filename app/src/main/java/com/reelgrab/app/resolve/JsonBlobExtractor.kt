@@ -38,6 +38,14 @@ internal object JsonBlobExtractor {
         """<meta\b[^>]*content=["']([^"']+)["'][^>]*(?:property|name)=["']og:video(?::secure_url)?["']""",
         RegexOption.IGNORE_CASE,
     )
+    private val OG_WIDTH_REGEX = Regex(
+        """<meta\b[^>]*(?:property|name)=["'](?:og:)?video:width["'][^>]*content=["'](\d+)["']""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OG_HEIGHT_REGEX = Regex(
+        """<meta\b[^>]*(?:property|name)=["'](?:og:)?video:height["'][^>]*content=["'](\d+)["']""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun extractCandidatesFromHtml(
         html: String,
@@ -70,11 +78,18 @@ internal object JsonBlobExtractor {
             }
         }
 
+        val ogWidth = OG_WIDTH_REGEX.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val ogHeight = OG_HEIGHT_REGEX.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
         for (regex in listOf(OG_VIDEO_REGEX, OG_VIDEO_REVERSE_REGEX)) {
             for (match in regex.findAll(html)) {
                 val decoded = decodeHtmlEntities(match.groupValues[1])
                 if (decoded.startsWith("http")) {
-                    fallbackProgressive += ProgressiveCandidate(url = decoded)
+                    fallbackProgressive += ProgressiveCandidate(
+                        url = decoded,
+                        width = ogWidth,
+                        height = ogHeight,
+                    )
                 }
             }
         }

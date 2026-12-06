@@ -15,6 +15,7 @@ import com.reelgrab.app.storage.DownloadHistoryStore
 import com.reelgrab.app.storage.MediaStoreSaver
 import kotlinx.serialization.json.Json
 import okhttp3.ConnectionPool
+import okhttp3.OkHttp
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -42,6 +43,7 @@ class AppContainer(val appContext: Context) {
     }
 
     val okHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        OkHttp.initialize(appContext)
         OkHttpClient.Builder()
             .cookieJar(cookieStore)
             .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))

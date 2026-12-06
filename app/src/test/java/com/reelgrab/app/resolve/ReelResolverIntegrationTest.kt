@@ -163,14 +163,22 @@ class ReelResolverIntegrationTest {
         server.enqueue(
             MockResponse.Builder()
                 .code(200)
-                .body("""<html><head><meta property="og:video:secure_url" content="https://cdn.example.com/og.mp4?a=1&amp;b=2" /></head></html>""")
+                .body(
+                    """
+                    <html><head>
+                    <meta property="og:video:secure_url" content="https://cdn.example.com/og.mp4?a=1&amp;b=2" />
+                    <meta property="og:video:width" content="1080" />
+                    <meta property="og:video:height" content="1920" />
+                    </head></html>
+                    """.trimIndent()
+                )
                 .build()
         )
         val ogResult = webExtractor.extract("OgCode123", "https://www.instagram.com/reel/OgCode123/")
         assertTrue(ogResult is ExtractResult.Success)
-        assertEquals(
-            "https://cdn.example.com/og.mp4?a=1&b=2",
-            ((ogResult as ExtractResult.Success).media as ResolvedMedia.Progressive).url,
-        )
+        val ogProg = (ogResult as ExtractResult.Success).media as ResolvedMedia.Progressive
+        assertEquals("https://cdn.example.com/og.mp4?a=1&b=2", ogProg.url)
+        assertEquals(1080, ogProg.width)
+        assertEquals(1920, ogProg.height)
     }
 }

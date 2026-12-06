@@ -68,7 +68,8 @@ class MediaStoreSaver(private val context: Context) {
                     put(MediaStore.Downloads.IS_PENDING, 0)
                 }
                 contentResolver.update(itemUri, publishValues, null, null)
-                SavedDownload(uri = itemUri, displayName = displayName, sizeBytes = sizeBytes)
+                val actualDisplayName = queryDisplayName(itemUri) ?: displayName
+                SavedDownload(uri = itemUri, displayName = actualDisplayName, sizeBytes = sizeBytes)
             } catch (t: Throwable) {
                 try {
                     contentResolver.delete(itemUri, null, null)
@@ -159,6 +160,18 @@ class MediaStoreSaver(private val context: Context) {
             }
         }
         return names
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return contentResolver.query(
+            uri,
+            arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
     }
 
     companion object {
