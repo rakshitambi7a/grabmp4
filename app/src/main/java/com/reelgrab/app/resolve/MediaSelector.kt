@@ -47,6 +47,7 @@ sealed interface ResolvedMedia {
         val audioBitrateBps: Long,
         override val source: String,
         override val headers: Map<String, String>,
+        val fallbackProgressive: Progressive? = null,
     ) : ResolvedMedia {
         override val modeLabel: String get() = "dash"
     }
@@ -158,10 +159,10 @@ object MediaSelector {
             ?.let { runCatching { DashManifestParser.parse(it) }.getOrNull() }
 
         val bestDashVideo = dash?.videoTracks
-            ?.filter { it.url.startsWith("http") }
+            ?.filter { it.url.startsWith("http") && isMp4MuxableVideoCodec(it.codecs, it.mimeType) }
             ?.maxWithOrNull(
                 compareBy<DashTrack>(
-                    { isMp4MuxableVideoCodec(it.codecs, it.mimeType) },
+                    { it.codecs.isNotBlank() },
                     { it.pixels },
                     { maxOf(it.width, it.height) },
                     { it.bandwidth },
@@ -169,13 +170,24 @@ object MediaSelector {
             )
 
         val bestDashAudio = dash?.audioTracks
-            ?.filter { it.url.startsWith("http") }
+            ?.filter { it.url.startsWith("http") && isMp4MuxableAudioCodec(it.codecs, it.mimeType) }
             ?.maxWithOrNull(
                 compareBy<DashTrack>(
-                    { isMp4MuxableAudioCodec(it.codecs, it.mimeType) },
+                    { it.codecs.isNotBlank() },
                     { it.bandwidth },
                 )
             )
+
+        val progressiveModel = bestProg?.let {
+            ResolvedMedia.Progressive(
+                url = it.url,
+                width = it.width,
+                height = it.height,
+                bitrateBps = it.bitrateBps,
+                source = candidates.sourceLabel,
+                headers = candidates.headers,
+            )
+        }
 
         if (bestProg == null) {
             if (bestDashVideo != null && bestDashAudio != null) {
@@ -219,19 +231,13 @@ object MediaSelector {
                     audioBitrateBps = bestDashAudio.bandwidth,
                     source = candidates.sourceLabel,
                     headers = candidates.headers,
+                    fallbackProgressive = progressiveModel,
                 )
             }
         }
 
         // Prefer original progressive MP4 when it matches or beats DASH resolution
-        return ResolvedMedia.Progressive(
-            url = bestProg.url,
-            width = bestProg.width,
-            height = bestProg.height,
-            bitrateBps = bestProg.bitrateBps,
-            source = candidates.sourceLabel,
-            headers = candidates.headers,
-        )
+        return progressiveModel
     }
 
     private fun selectProductItem(product: MediaProduct): MediaProduct? {
@@ -253,12 +259,17 @@ object MediaSelector {
     }
 
     private fun isMp4MuxableVideoCodec(codecs: String, mimeType: String): Boolean {
-        if (codecs.isEmpty()) return mimeType.contains("mp4")
-        return codecs.startsWith("avc") || codecs.startsWith("hev") || codecs.startsWith("hvc") || codecs.startsWith("mp4v")
+        val c = codecs.trim().lowercase()
+        if (c.isEmpty()) return mimeType.contains("mp4")
+        if (c.startsWith("vp0") || c.startsWith("vp8") || c.startsWith("vp9") || c.startsWith("av01") || c.startsWith("av1")) {
+            return false
+        }
+        return c.startsWith("avc") || c.startsWith("hev") || c.startsWith("hvc") || c.startsWith("mp4v")
     }
 
     private fun isMp4MuxableAudioCodec(codecs: String, mimeType: String): Boolean {
-        if (codecs.isEmpty()) return mimeType.contains("mp4")
-        return codecs.startsWith("mp4a")
+        val c = codecs.trim().lowercase()
+        if (c.isEmpty()) return mimeType.contains("mp4")
+        return c.startsWith("mp4a")
     }
 }

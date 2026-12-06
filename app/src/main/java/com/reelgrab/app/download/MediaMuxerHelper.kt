@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import com.reelgrab.app.util.ReelLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -38,6 +39,11 @@ object MediaMuxerHelper {
 
             videoExtractor.selectTrack(videoTrackIndex)
             val videoFormat = videoExtractor.getTrackFormat(videoTrackIndex)
+            val audioFormat = audioTrackIndex?.let {
+                audioExtractor.selectTrack(it)
+                audioExtractor.getTrackFormat(it)
+            }
+            ReelLog.info("mux", "videoFormat=$videoFormat audioFormat=$audioFormat")
 
             val muxerInstance = MediaMuxer(
                 outputFile.absolutePath,
@@ -45,10 +51,17 @@ object MediaMuxerHelper {
             )
             muxer = muxerInstance
 
-            val outVideoTrack = muxerInstance.addTrack(videoFormat)
-            val outAudioTrack = if (audioTrackIndex != null) {
-                audioExtractor.selectTrack(audioTrackIndex)
-                muxerInstance.addTrack(audioExtractor.getTrackFormat(audioTrackIndex))
+            val outVideoTrack = try {
+                muxerInstance.addTrack(videoFormat)
+            } catch (e: Exception) {
+                throw MuxException("Failed to add video track ($videoFormat): ${e.message}", e)
+            }
+            val outAudioTrack = if (audioFormat != null) {
+                try {
+                    muxerInstance.addTrack(audioFormat)
+                } catch (e: Exception) {
+                    throw MuxException("Failed to add audio track ($audioFormat): ${e.message}", e)
+                }
             } else {
                 -1
             }

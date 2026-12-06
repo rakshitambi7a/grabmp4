@@ -50,6 +50,7 @@ object DashManifestParser {
         for (i in 0 until adaptationSets.length) {
             val adaptation = adaptationSets.item(i) as? Element ?: continue
             val setMime = adaptation.getAttribute("mimeType")
+            val setCodecs = adaptation.getAttribute("codecs")
             val setContentType = adaptation.getAttribute("contentType")
 
             val reps = adaptation.getElementsByTagName("Representation")
@@ -59,7 +60,7 @@ object DashManifestParser {
                 if (baseUrl.isNullOrBlank()) continue
 
                 val mime = rep.getAttribute("mimeType").ifBlank { setMime }.lowercase()
-                val codecs = rep.getAttribute("codecs").lowercase()
+                val codecs = rep.getAttribute("codecs").ifBlank { setCodecs }.lowercase()
                 val bandwidth = rep.getAttribute("bandwidth").toLongOrNull() ?: 0L
                 val width = rep.getAttribute("width").toIntOrNull()
                     ?: adaptation.getAttribute("width").toIntOrNull() ?: 0

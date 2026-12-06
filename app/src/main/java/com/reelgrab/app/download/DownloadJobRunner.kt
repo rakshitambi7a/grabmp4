@@ -220,8 +220,34 @@ class DownloadJobRunner(
 
                     emitThrottledProgress("Merging video & audio…", "Lossless MP4 stream copy", null, true, force = true)
                     val muxStartNs = SystemClock.elapsedRealtimeNanos()
-                    MediaMuxerHelper.mux(videoPart, audioPart, finalMp4)
-                    ReelLog.stage(jobId, "mux", elapsedSinceNs(muxStartNs), "bytes=${finalMp4.length()}")
+                    try {
+                        MediaMuxerHelper.mux(videoPart, audioPart, finalMp4)
+                        ReelLog.stage(jobId, "mux", elapsedSinceNs(muxStartNs), "bytes=${finalMp4.length()}")
+                    } catch (muxErr: MuxException) {
+                        val fallback = media.fallbackProgressive
+                            ?: throw muxErr
+                        ReelLog.warn(
+                            jobId,
+                            "DASH mux unsupported (${muxErr.message}); falling back to progressive MP4",
+                        )
+                        videoPart.delete()
+                        audioPart.delete()
+                        val fbStartNs = SystemClock.elapsedRealtimeNanos()
+                        val fbRes = container.chunkDownloader.download(
+                            url = fallback.url,
+                            headers = fallback.headers,
+                            destFile = finalMp4,
+                        ) { downloaded, total ->
+                            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt() else null
+                            emitThrottledProgress("Downloading…", formatProgressText(downloaded, total), pct, pct == null)
+                        }
+                        ReelLog.stage(
+                            jobId,
+                            "download_fallback",
+                            elapsedSinceNs(fbStartNs),
+                            "bytes=${fbRes.bytesWritten} chunks=${fbRes.chunkCount} mode=progressive",
+                        )
+                    }
                 }
             }
 
