@@ -2,12 +2,14 @@ package com.reelgrab.app.parse
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
+import okhttp3.Response
 
 /**
- * Resolves `/share/...` short links by following HTTP redirects without downloading response bodies.
+ * Resolves short share links (`/share/...`, `t.co/...`, `/r/.../s/...`, `gph.is/...`)
+ * by following HTTP redirects without downloading response bodies.
  */
 class ShareLinkResolver(
     baseClient: OkHttpClient,
@@ -24,13 +26,12 @@ class ShareLinkResolver(
             val hopResult = probeRedirect(currentUrl)
             val location = hopResult.location
             if (location == null) {
-                // No further redirect; check if final URL itself parses as canonical
-                val parsed = ReelUrlParser.parse(hopResult.finalUrl, allowLoginNextUnwrap = true)
+                val parsed = MediaUrlParser.parse(hopResult.finalUrl, allowLoginNextUnwrap = true)
                 return@withContext when (parsed) {
                     is ParseResult.Canonical -> parsed
                     is ParseResult.ShareLink -> ParseResult.Invalid(
                         reason = InvalidUrlReason.UNSUPPORTED_PATH,
-                        message = "Share link did not redirect to a reel (${hopResult.statusCode}).",
+                        message = "Share link did not redirect to a supported video or GIF (${hopResult.statusCode}).",
                     )
                     is ParseResult.Invalid -> parsed
                 }
@@ -42,11 +43,10 @@ class ShareLinkResolver(
                     message = "Invalid redirect target from share link.",
                 )
 
-            when (val parsed = ReelUrlParser.parse(resolvedLocation, allowLoginNextUnwrap = true)) {
+            when (val parsed = MediaUrlParser.parse(resolvedLocation, allowLoginNextUnwrap = true)) {
                 is ParseResult.Canonical -> return@withContext parsed
                 is ParseResult.ShareLink -> currentUrl = parsed.shareUrl
                 is ParseResult.Invalid -> {
-                    // Intermediate wrapper (e.g., l.instagram.com or regional domain) may redirect further
                     currentUrl = resolvedLocation
                 }
             }
@@ -62,7 +62,7 @@ class ShareLinkResolver(
         val statusCode: Int,
         val finalUrl: String,
         val location: String?,
-        val resolveBase: okhttp3.HttpUrl,
+        val resolveBase: HttpUrl,
     ) {
         fun resolvedUrl(location: String): String? = resolveBase.resolve(location)?.toString()
     }
@@ -78,16 +78,10 @@ class ShareLinkResolver(
         noRedirectClient.newCall(headReq).execute().use { resp ->
             val loc = resp.header("Location")
             if (loc != null || (resp.code !in setOf(400, 403, 405, 501))) {
-                return HopResult(
-                    statusCode = resp.code,
-                    finalUrl = resp.request.url.toString(),
-                    location = loc,
-                    resolveBase = resp.request.url,
-                )
+                return toHopResult(resp, loc)
             }
         }
 
-        // Some endpoints reject HEAD; issue minimal GET and close immediately without reading body
         val getReq = Request.Builder()
             .url(url)
             .get()
@@ -97,14 +91,16 @@ class ShareLinkResolver(
             .build()
 
         noRedirectClient.newCall(getReq).execute().use { resp ->
-            return HopResult(
-                statusCode = resp.code,
-                finalUrl = resp.request.url.toString(),
-                location = resp.header("Location"),
-                resolveBase = resp.request.url,
-            )
+            return toHopResult(resp, resp.header("Location"))
         }
     }
+
+    private fun toHopResult(resp: Response, location: String?): HopResult = HopResult(
+        statusCode = resp.code,
+        finalUrl = resp.request.url.toString(),
+        location = location,
+        resolveBase = resp.request.url,
+    )
 
     companion object {
         private const val BROWSER_USER_AGENT =

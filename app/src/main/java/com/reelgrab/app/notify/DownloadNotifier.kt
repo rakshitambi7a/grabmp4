@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import com.reelgrab.app.R
 import com.reelgrab.app.download.DownloadService
+import com.reelgrab.app.parse.MediaOutputFormat
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -97,10 +98,11 @@ class DownloadNotifier(private val context: Context) {
         notificationId: Int,
         displayName: String,
         mediaUri: Uri,
+        outputFormat: MediaOutputFormat = MediaOutputFormat.MP4,
         resolutionLabel: String? = null,
     ) {
         ensureChannel()
-        val openPendingIntent = buildOpenVideoPendingIntent(notificationId, mediaUri)
+        val openPendingIntent = buildOpenMediaPendingIntent(notificationId, mediaUri, outputFormat.mimeType)
         val detail = if (!resolutionLabel.isNullOrBlank()) {
             "Saved $displayName ($resolutionLabel)"
         } else {
@@ -121,12 +123,13 @@ class DownloadNotifier(private val context: Context) {
 
     fun notifyAlreadyDownloaded(
         notificationId: Int,
-        shortcode: String,
+        mediaLabel: String,
         existingUri: Uri,
         rawInput: String,
+        outputFormat: MediaOutputFormat = MediaOutputFormat.MP4,
     ) {
         ensureChannel()
-        val openPi = buildOpenVideoPendingIntent(notificationId, existingUri)
+        val openPi = buildOpenMediaPendingIntent(notificationId, existingUri, outputFormat.mimeType)
         val redownloadPi = buildRetryPendingIntent(
             requestCode = notificationId + 10_000,
             rawInput = rawInput,
@@ -136,7 +139,7 @@ class DownloadNotifier(private val context: Context) {
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Already downloaded")
-            .setContentText("Reel $shortcode is already in Downloads. Tap to open.")
+            .setContentText("$mediaLabel is already in Downloads. Tap to open.")
             .setContentIntent(openPi)
             .setAutoCancel(true)
             .addAction(
@@ -175,9 +178,13 @@ class DownloadNotifier(private val context: Context) {
         postSafely(notificationId, builder.build())
     }
 
-    private fun buildOpenVideoPendingIntent(requestCode: Int, mediaUri: Uri): PendingIntent {
+    private fun buildOpenMediaPendingIntent(
+        requestCode: Int,
+        mediaUri: Uri,
+        mimeType: String,
+    ): PendingIntent {
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(mediaUri, "video/mp4")
+            setDataAndType(mediaUri, mimeType)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return PendingIntent.getActivity(

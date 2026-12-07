@@ -15,7 +15,7 @@
         android:label="@string/app_name"
         android:supportsRtl="true">
 
-        <!-- No LAUNCHER activity: app is strictly headless and appears only in share/link targets -->
+        <!-- No LAUNCHER activity: headless share-target & link-handler only -->
         <activity
             android:name=".entry.ShareReceiverActivity"
             android:excludeFromRecents="true"
@@ -26,12 +26,14 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay">
 
+            <!-- Share sheet target (Instagram, X/Twitter, YouTube, Reddit, Chrome, etc.) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
+            <!-- Instagram reels/posts/share links -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -44,6 +46,78 @@
                 <data android:pathPrefix="/p/" />
                 <data android:pathPrefix="/tv/" />
                 <data android:pathPrefix="/share/" />
+                <data android:pathPattern="/.*/reel/.*" />
+                <data android:pathPattern="/.*/reels/.*" />
+            </intent-filter>
+
+            <!-- Twitter / X status & t.co links -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="twitter.com" />
+                <data android:host="www.twitter.com" />
+                <data android:host="mobile.twitter.com" />
+                <data android:host="x.com" />
+                <data android:host="www.x.com" />
+                <data android:host="mobile.x.com" />
+                <data android:pathPrefix="/i/status/" />
+                <data android:pathPrefix="/i/web/status/" />
+                <data android:pathPattern="/.*/status/.*" />
+            </intent-filter>
+
+            <!-- YouTube watch / shorts / live / youtu.be -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="youtube.com" />
+                <data android:host="www.youtube.com" />
+                <data android:host="m.youtube.com" />
+                <data android:pathPrefix="/watch" />
+                <data android:pathPrefix="/shorts/" />
+                <data android:pathPrefix="/live/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="youtu.be" />
+                <data android:pathPrefix="/" />
+            </intent-filter>
+
+            <!-- Reddit posts, share links, and v.redd.it / i.redd.it -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="reddit.com" />
+                <data android:host="www.reddit.com" />
+                <data android:host="old.reddit.com" />
+                <data android:host="redd.it" />
+                <data android:host="v.redd.it" />
+                <data android:host="i.redd.it" />
+                <data android:pathPrefix="/r/" />
+                <data android:pathPrefix="/user/" />
+                <data android:pathPrefix="/comments/" />
+                <data android:pathPrefix="/" />
+            </intent-filter>
+
+            <!-- Giphy / Tenor GIFs -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="giphy.com" />
+                <data android:host="media.giphy.com" />
+                <data android:host="tenor.com" />
+                <data android:host="media.tenor.com" />
+                <data android:pathPrefix="/" />
             </intent-filter>
         </activity>
 

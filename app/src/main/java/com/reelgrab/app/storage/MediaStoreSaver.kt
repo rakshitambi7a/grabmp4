@@ -9,6 +9,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
 import com.reelgrab.app.download.NoStorageSpaceException
+import com.reelgrab.app.parse.MediaOutputFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -20,27 +21,38 @@ data class SavedDownload(
     val uri: Uri,
     val displayName: String,
     val sizeBytes: Long,
+    val outputFormat: MediaOutputFormat,
 )
 
 /**
- * Saves completed MP4 files into the public Downloads directory via MediaStore.Downloads
+ * Saves completed MP4 or GIF files into the public Downloads directory via MediaStore.Downloads
  * using `IS_PENDING = 1` during streaming and `IS_PENDING = 0` upon completion.
  */
 class MediaStoreSaver(private val context: Context) {
     private val contentResolver: ContentResolver = context.contentResolver
 
-    suspend fun saveToDownloads(sourceMp4: File, shortcode: String): SavedDownload =
+    suspend fun saveToDownloads(
+        sourceFile: File,
+        prefix: String,
+        mediaId: String,
+        outputFormat: MediaOutputFormat = MediaOutputFormat.MP4,
+    ): SavedDownload =
         withContext(Dispatchers.IO) {
-            val sizeBytes = sourceMp4.length()
+            val sizeBytes = sourceFile.length()
             ensureEnoughStorage(sizeBytes + STORAGE_HEADROOM_BYTES)
 
-            val existingNames = queryMatchingDisplayNames(shortcode)
-            val displayName = FilenameResolver.resolveUniqueFilename(shortcode, existingNames)
+            val existingNames = queryMatchingDisplayNames(prefix, mediaId, outputFormat)
+            val displayName = FilenameResolver.resolveUniqueFilename(
+                prefix = prefix,
+                mediaId = mediaId,
+                outputFormat = outputFormat,
+                existingNames = existingNames,
+            )
             val nowSec = System.currentTimeMillis() / 1000L
 
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, displayName)
-                put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                put(MediaStore.Downloads.MIME_TYPE, outputFormat.mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 put(MediaStore.Downloads.DATE_ADDED, nowSec)
                 put(MediaStore.Downloads.IS_PENDING, 1)
@@ -52,7 +64,7 @@ class MediaStoreSaver(private val context: Context) {
 
             try {
                 contentResolver.openOutputStream(itemUri, "w")?.use { out ->
-                    sourceMp4.inputStream().buffered(BUFFER_SIZE).use { input ->
+                    sourceFile.inputStream().buffered(BUFFER_SIZE).use { input ->
                         val buf = ByteArray(BUFFER_SIZE)
                         while (true) {
                             coroutineContext.ensureActive()
@@ -69,7 +81,12 @@ class MediaStoreSaver(private val context: Context) {
                 }
                 contentResolver.update(itemUri, publishValues, null, null)
                 val actualDisplayName = queryDisplayName(itemUri) ?: displayName
-                SavedDownload(uri = itemUri, displayName = actualDisplayName, sizeBytes = sizeBytes)
+                SavedDownload(
+                    uri = itemUri,
+                    displayName = actualDisplayName,
+                    sizeBytes = sizeBytes,
+                    outputFormat = outputFormat,
+                )
             } catch (t: Throwable) {
                 try {
                     contentResolver.delete(itemUri, null, null)
@@ -77,20 +94,25 @@ class MediaStoreSaver(private val context: Context) {
                     // Best-effort cleanup of pending entry
                 }
                 if (t is IOException && t.message?.contains("ENOSPC", ignoreCase = true) == true) {
-                    throw NoStorageSpaceException("Not enough storage space to save reel.", t)
+                    throw NoStorageSpaceException("Not enough storage space to save media.", t)
                 }
                 throw t
             }
         }
 
-    suspend fun findExistingDownload(shortcode: String): Uri? = withContext(Dispatchers.IO) {
-        val prefix = FilenameResolver.basePrefix(shortcode)
+    suspend fun findExistingDownload(
+        prefix: String,
+        mediaId: String,
+        outputFormat: MediaOutputFormat = MediaOutputFormat.MP4,
+    ): Uri? = withContext(Dispatchers.IO) {
+        val filePrefix = FilenameResolver.basePrefix(prefix, mediaId)
+        val ext = outputFormat.extension
         val projection = arrayOf(
             MediaStore.Downloads._ID,
             MediaStore.Downloads.DISPLAY_NAME,
         )
         val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.IS_PENDING} = 0"
-        val args = arrayOf("$prefix%.mp4")
+        val args = arrayOf("$filePrefix%.$ext")
         val sortOrder = "${MediaStore.Downloads.DATE_ADDED} DESC"
 
         contentResolver.query(
@@ -104,7 +126,7 @@ class MediaStoreSaver(private val context: Context) {
             val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
             while (cursor.moveToNext()) {
                 val name = cursor.getString(nameCol) ?: continue
-                if (FilenameResolver.matchesShortcodeFilename(name, shortcode)) {
+                if (FilenameResolver.matchesMediaFilename(name, prefix, mediaId, outputFormat)) {
                     val id = cursor.getLong(idCol)
                     return@withContext ContentUris.withAppendedId(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -140,12 +162,16 @@ class MediaStoreSaver(private val context: Context) {
         }
     }
 
-    private fun queryMatchingDisplayNames(shortcode: String): Set<String> {
-        val prefix = FilenameResolver.basePrefix(shortcode)
+    private fun queryMatchingDisplayNames(
+        prefix: String,
+        mediaId: String,
+        outputFormat: MediaOutputFormat,
+    ): Set<String> {
+        val filePrefix = FilenameResolver.basePrefix(prefix, mediaId)
         val names = LinkedHashSet<String>()
         val projection = arrayOf(MediaStore.Downloads.DISPLAY_NAME)
         val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
-        val args = arrayOf("$prefix%.mp4")
+        val args = arrayOf("$filePrefix%.${outputFormat.extension}")
 
         contentResolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,

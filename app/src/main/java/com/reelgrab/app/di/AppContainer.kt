@@ -9,8 +9,15 @@ import com.reelgrab.app.resolve.CookieStore
 import com.reelgrab.app.resolve.EmbedPageExtractor
 import com.reelgrab.app.resolve.ExtractorConfig
 import com.reelgrab.app.resolve.GraphQlReelExtractor
-import com.reelgrab.app.resolve.ReelResolver
+import com.reelgrab.app.resolve.MediaResolver
 import com.reelgrab.app.resolve.WebMetadataExtractor
+import com.reelgrab.app.resolve.gif.GifExtractor
+import com.reelgrab.app.resolve.reddit.RedditHtmlExtractor
+import com.reelgrab.app.resolve.reddit.RedditJsonExtractor
+import com.reelgrab.app.resolve.twitter.TwitterFallbackApiExtractor
+import com.reelgrab.app.resolve.twitter.TwitterGraphQlExtractor
+import com.reelgrab.app.resolve.twitter.TwitterSyndicationExtractor
+import com.reelgrab.app.resolve.youtube.YouTubeInnerTubeExtractor
 import com.reelgrab.app.storage.DownloadHistoryStore
 import com.reelgrab.app.storage.MediaStoreSaver
 import kotlinx.serialization.json.Json
@@ -60,12 +67,19 @@ class AppContainer(val appContext: Context) {
         ShareLinkResolver(okHttpClient)
     }
 
-    val reelResolver: ReelResolver by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        ReelResolver(
+    val mediaResolver: MediaResolver by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        MediaResolver(
             extractors = listOf(
                 GraphQlReelExtractor(okHttpClient, json, cookieStore, extractorConfig),
                 EmbedPageExtractor(okHttpClient, json, extractorConfig),
                 WebMetadataExtractor(okHttpClient, json, extractorConfig),
+                TwitterSyndicationExtractor(okHttpClient, json, extractorConfig),
+                TwitterGraphQlExtractor(okHttpClient, json, cookieStore, extractorConfig),
+                TwitterFallbackApiExtractor(okHttpClient, json, extractorConfig),
+                YouTubeInnerTubeExtractor(okHttpClient, json, extractorConfig),
+                RedditJsonExtractor(okHttpClient, json, extractorConfig),
+                RedditHtmlExtractor(okHttpClient, json, extractorConfig),
+                GifExtractor(okHttpClient, extractorConfig),
             ),
             extractorTimeoutMs = extractorConfig.extractorTimeoutMs,
         )

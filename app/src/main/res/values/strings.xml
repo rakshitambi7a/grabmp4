@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ReelGrab</string>
-    <string name="share_label">Download Reel</string>
-    <string name="channel_downloads_name">Reel Downloads</string>
-    <string name="channel_downloads_desc">Progress and completion notifications for downloaded reels</string>
+    <string name="share_label">ReelGrab</string>
+    <string name="channel_downloads_name">Media Downloads</string>
+    <string name="channel_downloads_desc">Progress and completion notifications for downloaded videos and GIFs</string>
 </resources>

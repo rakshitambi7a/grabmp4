@@ -1,5 +1,6 @@
 package com.reelgrab.app.resolve
 
+import com.reelgrab.app.parse.MediaPlatform
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
@@ -42,14 +43,12 @@ class ReelResolverIntegrationTest {
 
     @Test
     fun `GraphQl extractor parses Polaris xig_polaris_media fixture with lsd and csrf`() = runBlocking {
-        // 1. Homepage __eqmc lsd token
         server.enqueue(
             MockResponse.Builder()
                 .code(200)
                 .body("""<html><script id="__eqmc">{"l":"LSD_TOKEN_123"}</script></html>""")
                 .build()
         )
-        // 2. Ruling check sets csrftoken cookie
         server.enqueue(
             MockResponse.Builder()
                 .code(200)
@@ -57,7 +56,6 @@ class ReelResolverIntegrationTest {
                 .body("""{"status":"ok"}""")
                 .build()
         )
-        // 3. Polaris GraphQL response with extra unknown fields
         server.enqueue(
             MockResponse.Builder()
                 .code(200)
@@ -85,16 +83,17 @@ class ReelResolverIntegrationTest {
         )
 
         val extractor = GraphQlReelExtractor(client, json, cookieStore, config)
-        val result = extractor.extract("aye83DjauH", "https://www.instagram.com/reel/aye83DjauH/")
+        val result = extractor.extract(
+            ExtractRequest(MediaPlatform.INSTAGRAM, "aye83DjauH", "https://www.instagram.com/reel/aye83DjauH/")
+        )
 
         assertTrue(result is ExtractResult.Success)
         val media = (result as ExtractResult.Success).media as ResolvedMedia.Progressive
         assertEquals("https://cdn.example.com/1080.mp4", media.url)
         assertEquals(1080, media.width)
 
-        // Verify CSRF and LSD headers arrived on the GraphQL POST request
-        server.takeRequest() // home
-        server.takeRequest() // ruling
+        server.takeRequest()
+        server.takeRequest()
         val gqlReq = server.takeRequest()
         assertEquals("POST", gqlReq.method)
         assertEquals("CSRF_XYZ", gqlReq.headers["X-CSRFToken"])
@@ -103,11 +102,9 @@ class ReelResolverIntegrationTest {
 
     @Test
     fun `Resolver falls back to Embed page when GraphQL fails and handles 429 retry`() = runBlocking {
-        // GraphQL (maxRetries=0) makes 4 requests: home, ruling, polaris, legacy
         repeat(4) {
             server.enqueue(MockResponse.Builder().code(500).body("err").build())
         }
-        // Embed URL first hits 429 rate-limit, then succeeds on retry with __additionalDataLoaded
         server.enqueue(MockResponse.Builder().code(429).addHeader("Retry-After", "0").body("slow down").build())
         server.enqueue(
             MockResponse.Builder()
@@ -124,7 +121,7 @@ class ReelResolverIntegrationTest {
                 .build()
         )
 
-        val resolver = ReelResolver(
+        val resolver = MediaResolver(
             listOf(
                 GraphQlReelExtractor(client, json, cookieStore, config.copy(maxRetries = 0)),
                 EmbedPageExtractor(client, json, config),
@@ -132,9 +129,11 @@ class ReelResolverIntegrationTest {
             )
         )
 
-        val outcome = resolver.resolve("Chunk8-jurw", "https://www.instagram.com/reel/Chunk8-jurw/")
-        assertTrue(outcome is ReelResolveOutcome.Success)
-        val success = outcome as ReelResolveOutcome.Success
+        val outcome = resolver.resolve(
+            ExtractRequest(MediaPlatform.INSTAGRAM, "Chunk8-jurw", "https://www.instagram.com/reel/Chunk8-jurw/")
+        )
+        assertTrue(outcome is MediaResolveOutcome.Success)
+        val success = outcome as MediaResolveOutcome.Success
         assertEquals("Embed", success.extractorUsed)
         assertEquals("https://cdn.example.com/embed_best.mp4", (success.media as ResolvedMedia.Progressive).url)
     }
@@ -152,14 +151,15 @@ class ReelResolverIntegrationTest {
         server.enqueue(MockResponse.Builder().code(200).body(relayHtml).build())
 
         val webExtractor = WebMetadataExtractor(client, json, config)
-        val result = webExtractor.extract("Chunk8-jurw", "https://www.instagram.com/reel/Chunk8-jurw/")
+        val result = webExtractor.extract(
+            ExtractRequest(MediaPlatform.INSTAGRAM, "Chunk8-jurw", "https://www.instagram.com/reel/Chunk8-jurw/")
+        )
         assertTrue(result is ExtractResult.Success)
         assertEquals(
             "https://cdn.example.com/sjs_1080.mp4",
             ((result as ExtractResult.Success).media as ResolvedMedia.Progressive).url,
         )
 
-        // Also test og:video fallback when no script JSON is present
         server.enqueue(
             MockResponse.Builder()
                 .code(200)
@@ -174,7 +174,9 @@ class ReelResolverIntegrationTest {
                 )
                 .build()
         )
-        val ogResult = webExtractor.extract("OgCode123", "https://www.instagram.com/reel/OgCode123/")
+        val ogResult = webExtractor.extract(
+            ExtractRequest(MediaPlatform.INSTAGRAM, "OgCode123", "https://www.instagram.com/reel/OgCode123/")
+        )
         assertTrue(ogResult is ExtractResult.Success)
         val ogProg = (ogResult as ExtractResult.Success).media as ResolvedMedia.Progressive
         assertEquals("https://cdn.example.com/og.mp4?a=1&b=2", ogProg.url)

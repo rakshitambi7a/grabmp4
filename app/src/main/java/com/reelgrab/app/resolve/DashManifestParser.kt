@@ -3,6 +3,7 @@ package com.reelgrab.app.resolve
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.StringReader
+import java.net.URI
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -24,11 +25,11 @@ data class DashManifest(
 )
 
 /**
- * Parses MPEG-DASH MPD XML strings (`video_dash_manifest`) using standard DOM XML
- * (available identically on JVM unit tests and Android API 31+).
+ * Parses MPEG-DASH MPD XML strings (`video_dash_manifest` or Reddit `DASHPlaylist.mpd`)
+ * using standard DOM XML, resolving relative `<BaseURL>` entries when a manifest base URL is supplied.
  */
 object DashManifestParser {
-    fun parse(mpdXml: String): DashManifest {
+    fun parse(mpdXml: String, manifestBaseUrl: String? = null): DashManifest {
         if (mpdXml.isBlank()) return DashManifest(emptyList(), emptyList())
 
         val factory = DocumentBuilderFactory.newInstance().apply {
@@ -43,6 +44,7 @@ object DashManifestParser {
 
         val document = factory.newDocumentBuilder().parse(InputSource(StringReader(mpdXml.trim())))
         val adaptationSets = document.getElementsByTagName("AdaptationSet")
+        val baseUri = manifestBaseUrl?.let { runCatching { URI(it) }.getOrNull() }
 
         val videos = mutableListOf<DashTrack>()
         val audios = mutableListOf<DashTrack>()
@@ -56,8 +58,14 @@ object DashManifestParser {
             val reps = adaptation.getElementsByTagName("Representation")
             for (j in 0 until reps.length) {
                 val rep = reps.item(j) as? Element ?: continue
-                val baseUrl = firstChildText(rep, "BaseURL")?.trim()
-                if (baseUrl.isNullOrBlank()) continue
+                val rawBaseUrl = firstChildText(rep, "BaseURL")?.trim()
+                if (rawBaseUrl.isNullOrBlank()) continue
+
+                val resolvedUrl = if (rawBaseUrl.startsWith("http://") || rawBaseUrl.startsWith("https://")) {
+                    rawBaseUrl
+                } else {
+                    baseUri?.resolve(rawBaseUrl)?.toString() ?: rawBaseUrl
+                }
 
                 val mime = rep.getAttribute("mimeType").ifBlank { setMime }.lowercase()
                 val codecs = rep.getAttribute("codecs").ifBlank { setCodecs }.lowercase()
@@ -81,7 +89,7 @@ object DashManifestParser {
                 if (!isVideo && !isAudio) continue
 
                 val track = DashTrack(
-                    url = baseUrl,
+                    url = resolvedUrl,
                     isVideo = isVideo,
                     width = width,
                     height = height,

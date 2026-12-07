@@ -4,34 +4,42 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 
-sealed interface ReelResolveOutcome {
+sealed interface MediaResolveOutcome {
     data class Success(
         val media: ResolvedMedia,
         val extractorUsed: String,
-    ) : ReelResolveOutcome
+    ) : MediaResolveOutcome
 
     data class Failure(
         val reason: ResolveFailure,
         val attemptSummaries: List<String>,
-    ) : ReelResolveOutcome
+    ) : MediaResolveOutcome
 }
 
 /**
- * Orchestrates the pluggable extractor chain in priority order with per-extractor timeouts
- * and clean failure aggregation.
+ * Orchestrates platform-matched extractors sequentially with per-extractor timeouts
+ * and prioritized failure aggregation.
  */
-class ReelResolver(
-    private val extractors: List<ReelExtractor>,
+class MediaResolver(
+    private val extractors: List<MediaExtractor>,
     private val extractorTimeoutMs: Long = 15_000L,
 ) {
-    suspend fun resolve(shortcode: String, canonicalUrl: String): ReelResolveOutcome {
+    suspend fun resolve(request: ExtractRequest, redirectDepth: Int = 0): MediaResolveOutcome {
+        val matching = extractors.filter { request.platform in it.supportedPlatforms }
+        if (matching.isEmpty()) {
+            return MediaResolveOutcome.Failure(
+                reason = ResolveFailure.ExtractorError("No extractor registered for ${request.platform.displayName}."),
+                attemptSummaries = emptyList(),
+            )
+        }
+
         val failures = mutableListOf<ExtractResult.Failure>()
         val summaries = mutableListOf<String>()
 
-        for (extractor in extractors) {
+        for (extractor in matching) {
             val result = try {
                 withTimeout(extractorTimeoutMs) {
-                    extractor.extract(shortcode, canonicalUrl)
+                    extractor.extract(request)
                 }
             } catch (_: TimeoutCancellationException) {
                 ExtractResult.Failure(
@@ -49,21 +57,40 @@ class ReelResolver(
 
             when (result) {
                 is ExtractResult.Success -> {
-                    return ReelResolveOutcome.Success(result.media, extractor.name)
+                    return MediaResolveOutcome.Success(result.media, extractor.name)
+                }
+                is ExtractResult.Redirect -> {
+                    if (redirectDepth >= 1) {
+                        failures += ExtractResult.Failure(
+                            ResolveFailure.ExtractorError("Nested cross-platform redirect limit exceeded."),
+                            extractor.name,
+                        )
+                    } else {
+                        val t = result.target
+                        return resolve(
+                            ExtractRequest(
+                                platform = t.platform,
+                                mediaId = t.mediaId,
+                                canonicalUrl = t.canonicalUrl,
+                                preferGif = t.preferGif,
+                                extraHint = t.extraHint,
+                            ),
+                            redirectDepth = redirectDepth + 1,
+                        )
+                    }
                 }
                 is ExtractResult.Failure -> {
                     failures += result
                     summaries += "${result.extractorName}: ${describeFailure(result.failure)}"
                     if (result.failure is ResolveFailure.NetworkOffline) {
-                        // Do not waste cycles probing remaining extractors when device is offline
-                        return ReelResolveOutcome.Failure(result.failure, summaries)
+                        return MediaResolveOutcome.Failure(result.failure, summaries)
                     }
                 }
             }
         }
 
         val prioritized = pickBestFailure(failures.map { it.failure })
-        return ReelResolveOutcome.Failure(prioritized, summaries)
+        return MediaResolveOutcome.Failure(prioritized, summaries)
     }
 
     private fun pickBestFailure(failures: List<ResolveFailure>): ResolveFailure {
@@ -71,9 +98,7 @@ class ReelResolver(
             ?: failures.firstOrNull { it is ResolveFailure.DeletedOrPrivate }
             ?: failures.firstOrNull { it is ResolveFailure.RateLimited }
             ?: failures.firstOrNull { it is ResolveFailure.NoVideoFound }
-            ?: ResolveFailure.ExtractorError(
-                "All extractors failed to resolve media."
-            )
+            ?: ResolveFailure.ExtractorError("All extractors failed to resolve media.")
     }
 
     private fun describeFailure(failure: ResolveFailure): String = when (failure) {

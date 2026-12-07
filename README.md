@@ -1,15 +1,17 @@
 # ReelGrab
 
-Headless, zero-UI personal Android share-target and link-handler app that receives Instagram Reel/Post URLs, resolves the highest-quality stream (progressive MP4 or lossless DASH video+audio mux), and downloads directly into the public `Download/` folder via `MediaStore`.
+Headless, zero-UI personal Android share-target and link-handler app that receives Instagram, Twitter/X, YouTube, Reddit, and GIF URLs (Giphy, Tenor, Imgur `.gif`/`.gifv`, direct `.gif`), resolves the highest-quality stream or native GIF asset, and downloads directly into the public `Download/` folder via `MediaStore`.
 
 ## Key Features
 - **Zero launcher icon / zero visible UI**: does not appear in the app drawer (`Theme.NoDisplay`, `excludeFromRecents`, no `LAUNCHER` category).
 - **Fast cold start**: no `ContentProvider` auto-initializers (AndroidX Startup disabled), lazy off-main `AppContainer` & `OkHttpClient` initialization, immediate `startForegroundService()` handoff.
-- **URL sanitisation (`parse/ReelUrlParser`)**: strips tracking query parameters (`igsh`, `igshid`, `utm_*`, `img_index`), unwraps `l.instagram.com/?u=...` and Google AMP links, handles username-prefixed paths, and follows `/share/...` redirects without downloading bodies.
-- **Pluggable extractor chain (`resolve/ReelResolver`)**:
-  1. `GraphQlReelExtractor` (logged-in `/api/v1/media/{id}/info/` if cookies present, else anonymous Polaris GraphQL + legacy GraphQL fallback)
-  2. `EmbedPageExtractor` (`/reel/{shortcode}/embed/captioned/`)
-  3. `WebMetadataExtractor` (desktop webpage `data-sjs` Relay cache + `og:video`)
+- **URL sanitisation (`parse/MediaUrlParser`)**: normalizes Instagram, Twitter/X (`twitter.com`/`x.com`, `t.co`, `fxtwitter`/`vxtwitter`), YouTube (`watch`, `youtu.be`, `shorts`, `live`), Reddit (`comments`, `redd.it`, `/r/*/s/*`, `v.redd.it`, `i.redd.it`), and GIF links (`giphy.com`, `gph.is`, `tenor.com`, `imgur.com/*.gifv`, direct `.gif`); strips tracking query parameters (`igsh`, `igshid`, `si`, `utm_*`, etc.), unwraps Google AMP / redirect wrappers, and resolves short share redirects without downloading bodies.
+- **Pluggable multi-platform extractor chain (`resolve/MediaResolver`)**:
+  - **Instagram**: `GraphQlReelExtractor`, `EmbedPageExtractor`, `WebMetadataExtractor`
+  - **Twitter / X**: `TwitterSyndicationExtractor`, `TwitterGraphQlExtractor` (guest token + optional `auth_token`/`ct0` cookies), `TwitterFallbackApiExtractor` (`api.fxtwitter.com`)
+  - **YouTube**: `YouTubeInnerTubeExtractor` (`IOS_PRODUCER` highest-res AVC + `mp4a` DASH mux, `ANDROID` progressive fallback)
+  - **Reddit**: `RedditJsonExtractor` (`v.redd.it` DASH + MP4 fallback, `.json` posts, crossposts, external target redirect, native GIFs), `RedditHtmlExtractor` (`<shreddit-player>`)
+  - **GIFs**: `GifExtractor` (direct `.gif`, Giphy CDN, Tenor scrape, Imgur `.gif`/`.mp4`) + pure-Kotlin `AnimatedGifEncoder` & `GifTranscoder` (converts silent MP4 loops like Twitter `animated_gif` and short Reddit `is_gif` clips to true `.gif` saved as `image/gif`)
 - **Fast downloads (`download/ChunkDownloader`)**: 4–8 parallel HTTP Range chunks written via positional `FileChannel`, per-chunk retries, intra-job resume, `Content-Length` verification, deduplication, and `Semaphore(2)` concurrency cap.
 - **Lossless DASH muxing (`download/MediaMuxerHelper`)**: uses Android's built-in `MediaExtractor` + `MediaMuxer` (stream copy, no re-encoding, zero extra dependencies).
 
@@ -21,9 +23,9 @@ app/src/main/java/com/reelgrab/app/
 ├── ReelGrabApp.kt                 # StrictMode (debug) + lazy AppContainer
 ├── di/AppContainer.kt             # Manual DI container
 ├── entry/ShareReceiverActivity.kt # Invisible ACTION_SEND / ACTION_VIEW trampoline
-├── parse/                         # Pure Kotlin URL sanitizer, ShortcodeCodec, ShareLinkResolver
-├── resolve/                       # ExtractorConfig, CookieStore, GraphQL/Embed/Web extractors, MediaSelector
-├── download/                      # ChunkDownloader, MediaMuxerHelper, DownloadJobRunner, DownloadService
+├── parse/                         # MediaPlatform, MediaUrlParser, ShortcodeCodec, ShareLinkResolver
+├── resolve/                       # ExtractorConfig, CookieStore, MediaSelector, IG/X/YT/Reddit/GIF extractors
+├── download/                      # ChunkDownloader, MediaMuxerHelper, AnimatedGifEncoder, GifTranscoder, JobRunner, Service
 ├── storage/                       # MediaStoreSaver, FilenameResolver, DownloadHistoryStore
 ├── notify/                        # DownloadNotifier (single channel, tap-to-open, Retry/Re-download)
 └── util/ReelLog.kt                # Structured stage-timing logger (tag: ReelGrab)
@@ -93,28 +95,46 @@ If the session expires or redirects to login, ReelGrab automatically clears the 
 
 ## How to Fix a Broken Extractor
 
-Instagram periodically rotates GraphQL persisted query IDs (`doc_id`), client header constants, or JSON field wrappers. All volatile constants live in one file:
+Platforms periodically rotate persisted query IDs (`doc_id`), InnerTube client versions, or JSON field wrappers. All volatile constants live in one file:
 
 - [ExtractorConfig.kt](file:///Users/demo/Downloads/ReelGrab/app/src/main/java/com/reelgrab/app/resolve/ExtractorConfig.kt)
 
-1. **Check `yt-dlp`'s Instagram extractor** (`yt_dlp/extractor/instagram.py`) or inspect a reel request in Chrome DevTools Network tab (`api/graphql`).
-2. Update `polarisDocId`, `polarisFriendlyName`, `legacyDocId`, `webAppId` (`X-IG-App-ID`), `asbdId` (`X-ASBD-ID`), or `desktopUserAgent` in `ExtractorConfig.kt`.
-3. If Instagram wraps the media payload under a new JSON key in `data` or `<script data-sjs>`, add the field to [InstagramModels.kt](file:///Users/demo/Downloads/ReelGrab/app/src/main/java/com/reelgrab/app/resolve/model/InstagramModels.kt) and [JsonBlobExtractor.kt](file:///Users/demo/Downloads/ReelGrab/app/src/main/java/com/reelgrab/app/resolve/JsonBlobExtractor.kt) (all models use `ignoreUnknownKeys = true`).
+1. Check `yt-dlp`'s corresponding extractor or inspect network requests in DevTools.
+2. Update constants in `ExtractorConfig.kt` (`polarisDocId`, `twitterTweetByRestIdEndpoint`, client versions, user agents, etc.).
+3. Add tolerant optional fields in the platform extractor / DTO models (all JSON models use `ignoreUnknownKeys = true`).
 4. Verify against saved fixtures with `make test`.
 
 ---
 
+## Output Filenames & Formats
+
+- Instagram Reels/Posts: `reel_{shortcode}.mp4` (`video/mp4`)
+- Twitter / X: `x_{tweetId}.mp4` (`video/mp4`) or `x_{tweetId}.gif` (`image/gif` for `animated_gif`)
+- YouTube / Shorts: `yt_{videoId}.mp4` (`video/mp4`)
+- Reddit: `reddit_{postId}.mp4` (`video/mp4`) or `reddit_{postId}.gif` (`image/gif`)
+- Direct GIF / Giphy / Tenor / Imgur: `gif_{id}.gif` (`image/gif`)
+
 ## Smoke Testing via `adb`
 
 ```bash
-# Share-sheet intent (ACTION_SEND)
+# Instagram share-sheet intent (ACTION_SEND)
 adb shell am start -a android.intent.action.SEND -t text/plain \
-  --es android.intent.extra.TEXT "Check this https://www.instagram.com/reel/Chunk8-jurw/?igsh=abc" \
+  --es android.intent.extra.TEXT "Check this https://www.instagram.com/reel/Dgk9J9eT2LH/?igsh=abc" \
   com.reelgrab.app/.entry.ShareReceiverActivity
 
-# Link handler intent (ACTION_VIEW)
+# YouTube link handler intent (ACTION_VIEW)
 adb shell am start -a android.intent.action.VIEW \
-  -d "https://www.instagram.com/reel/Chunk8-jurw/" \
+  -d "https://youtu.be/dQw4w9WgXcQ" \
+  com.reelgrab.app/.entry.ShareReceiverActivity
+
+# Twitter/X animated GIF or video
+adb shell am start -a android.intent.action.SEND -t text/plain \
+  --es android.intent.extra.TEXT "https://x.com/NASA/status/623160978427936768" \
+  com.reelgrab.app/.entry.ShareReceiverActivity
+
+# Direct / Giphy GIF (.gif output)
+adb shell am start -a android.intent.action.SEND -t text/plain \
+  --es android.intent.extra.TEXT "https://giphy.com/gifs/cat-3o7aCTPPm4OHfRLSH6" \
   com.reelgrab.app/.entry.ShareReceiverActivity
 
 # Check Download/ output

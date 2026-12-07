@@ -1,5 +1,6 @@
 package com.reelgrab.app.resolve
 
+import com.reelgrab.app.parse.MediaPlatform
 import com.reelgrab.app.parse.ShortcodeCodec
 import com.reelgrab.app.resolve.model.GraphQlEnvelope
 import com.reelgrab.app.resolve.model.RestMediaInfoResponse
@@ -23,14 +24,17 @@ class GraphQlReelExtractor(
     private val json: Json,
     private val cookieStore: CookieStore,
     private val config: ExtractorConfig = ExtractorConfig(),
-) : ReelExtractor {
+) : MediaExtractor {
     override val name: String = "GraphQL"
+    override val supportedPlatforms: Set<MediaPlatform> = setOf(MediaPlatform.INSTAGRAM)
 
     private val lsdMutex = Mutex()
     @Volatile
     private var cachedLsdToken: String? = null
 
-    override suspend fun extract(shortcode: String, canonicalUrl: String): ExtractResult {
+    override suspend fun extract(request: ExtractRequest): ExtractResult {
+        val shortcode = request.mediaId
+        val canonicalUrl = request.canonicalUrl
         val mediaId = runCatching { ShortcodeCodec.shortcodeToMediaId(shortcode) }.getOrNull()
             ?: return ExtractResult.Failure(
                 ResolveFailure.ExtractorError("Invalid shortcode format for GraphQL."),
@@ -45,7 +49,8 @@ class GraphQlReelExtractor(
         // 1. Authenticated REST path when optional cookies.txt provides a sessionid
         if (cookieStore.hasSessionId()) {
             when (val authResult = tryAuthenticatedInfo(mediaId, mediaHeaders)) {
-                is ExtractResult.Success -> return authResult
+                is ExtractResult.Success,
+                is ExtractResult.Redirect -> return authResult
                 is ExtractResult.Failure -> {
                     if (authResult.failure is ResolveFailure.NetworkOffline) return authResult
                     // Expired cookies or auth hiccup fall through to anonymous GraphQL flow

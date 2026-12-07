@@ -15,12 +15,16 @@ ReelGrab uses a foreground `Service` (`foregroundServiceType="dataSync"`) starte
 - **No Startup `ContentProvider`s:** OkHttp 5's `okhttp-android` bundles `androidx.startup.InitializationProvider` + `PlatformInitializer`. We remove `InitializationProvider` in `AndroidManifest.xml` (`tools:node="remove"`) and invoke `OkHttp.initialize(appContext)` lazily inside `AppContainer.okHttpClient` on `Dispatchers.IO`, keeping `Application.onCreate()` free of I/O and reflection.
 
 ## 3. Extractor Chain & Quality Selection
-`ReelResolver` runs extractors sequentially with per-extractor timeouts (`15s` default) and short-circuits immediately if the device is offline (`UnknownHostException` / `ConnectException`):
-1. **`GraphQlReelExtractor`**: Fast structured API path modeled on `yt-dlp` (`_id_to_pk` base64url decoding, `lsd` token from `__eqmc`, `csrftoken` from `get_ruling_for_content`, Polaris GraphQL `xig_polaris_media`, plus legacy `xdt_shortcode_media` fallback and authenticated `/api/v1/media/{id}/info/` when `cookies.txt` has a `sessionid`).
-2. **`EmbedPageExtractor`**: `/reel/{shortcode}/embed/captioned/` HTML parser (`__additionalDataLoaded`, `data-sjs`, `video_url`) when GraphQL is throttled.
-3. **`WebMetadataExtractor`**: Full desktop webpage `RelayPrefetchedStreamCache` (`data-sjs`) and `og:video` fallback.
+`MediaResolver` routes each `ExtractRequest` by `MediaPlatform` across registered `MediaExtractor`s sequentially with per-extractor timeouts (`15s` default), supports 1-hop `ExtractResult.Redirect` (e.g., Reddit link posts pointing to X/YouTube/Giphy), and short-circuits immediately if the device is offline (`UnknownHostException` / `ConnectException`):
+- **Instagram:** `GraphQlReelExtractor` (`_id_to_pk` base64url, `lsd` / `csrftoken`, Polaris GraphQL + legacy GraphQL fallback + optional `cookies.txt` REST endpoint) -> `EmbedPageExtractor` (`/reel/{shortcode}/embed/captioned/`) -> `WebMetadataExtractor`.
+- **Twitter / X:** `TwitterSyndicationExtractor` (`cdn.syndication.twimg.com`) -> `TwitterGraphQlExtractor` (guest token or `auth_token`/`ct0` cookies) -> `TwitterFallbackApiExtractor` (`api.fxtwitter.com`). `animated_gif` tweets return `ResolvedMedia.Mp4ToGif`.
+- **YouTube:** `YouTubeInnerTubeExtractor` (`IOS_PRODUCER` client for direct unencrypted 1080p/720p H.264 + `mp4a` DASH mux, plus `ANDROID` client `itag 18` progressive MP4 fallback).
+- **Reddit:** `RedditJsonExtractor` (`v.redd.it` DASH, `/comments/{id}/.json` posts, crossposts, external redirects, `is_gif` short clips -> `Mp4ToGif`, native `i.redd.it` `.gif`) -> `RedditHtmlExtractor` (`<shreddit-player>`).
+- **GIFs:** `GifExtractor` resolves direct `.gif` assets, Giphy CDN GIFs, Tenor GIFs, and Imgur `.gif`/`.gifv`.
 
-`MediaSelector` ranks candidates by pixel area (`width * height`), then bitrate, preferring original progressive MP4 whenever its resolution matches or exceeds DASH, and upgrading to parallel DASH video+audio + lossless `MediaExtractor`/`MediaMuxer` stream copy whenever DASH offers strictly higher resolution (or progressive lacks audio).
+`MediaSelector` returns native GIF assets directly when `outputFormat == GIF`; otherwise it ranks MP4-muxable candidates (H.264/HEVC + AAC; excluding VP8/VP9/AV1) by pixel area (`width * height`), then bitrate, preferring progressive MP4 unless DASH offers higher resolution (with progressive fallback if DASH fails).
+
+For MP4-only animated GIFs (`ResolvedMedia.Mp4ToGif`), `GifTranscoder` extracts up to 15 s at 12 fps (`<= 480 px` longest side) via `MediaMetadataRetriever` and encodes loopable GIF89a (`NETSCAPE2.0`, per-frame RGB555 Median Cut 256-color palette, LSB-first LZW) via `AnimatedGifEncoder` with zero native library bloat.
 
 ## 4. Chunking & Storage Strategy
 - **Parallel HTTP Range Downloads:** `ChunkDownloader` probes `Content-Length` and `Accept-Ranges` via `HEAD` (falling back to `GET Range: bytes=0-0`). For payloads `>= 512 KB` supporting byte ranges, it splits into 4, 6, or 8 chunks (`< 8 MB`, `8–24 MB`, `> 24 MB`) written concurrently via `FileChannel.write(ByteBuffer, position)` with per-chunk offset resume and retries. Servers without byte-range support fall back seamlessly to a verified single stream.

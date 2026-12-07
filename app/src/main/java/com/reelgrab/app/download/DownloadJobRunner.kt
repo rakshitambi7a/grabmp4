@@ -4,9 +4,12 @@ import android.os.SystemClock
 import com.reelgrab.app.di.AppContainer
 import com.reelgrab.app.notify.DownloadNotifier
 import com.reelgrab.app.parse.InvalidUrlReason
+import com.reelgrab.app.parse.MediaOutputFormat
+import com.reelgrab.app.parse.MediaPlatform
+import com.reelgrab.app.parse.MediaUrlParser
 import com.reelgrab.app.parse.ParseResult
-import com.reelgrab.app.parse.ReelUrlParser
-import com.reelgrab.app.resolve.ReelResolveOutcome
+import com.reelgrab.app.resolve.ExtractRequest
+import com.reelgrab.app.resolve.MediaResolveOutcome
 import com.reelgrab.app.resolve.ResolveFailure
 import com.reelgrab.app.resolve.ResolvedMedia
 import com.reelgrab.app.util.ReelLog
@@ -25,12 +28,17 @@ data class JobProgressUpdate(
 
 /**
  * Executes the complete end-to-end download pipeline for one shared input:
- * parse -> (share redirect) -> deduplicate -> resolve -> download -> (DASH mux) -> MediaStore save.
+ * parse -> (share redirect) -> deduplicate -> resolve -> download -> (DASH mux or GIF transcode) -> MediaStore save.
  */
 class DownloadJobRunner(
     private val container: AppContainer,
     private val notifier: DownloadNotifier,
 ) {
+    private data class PreparedMedia(
+        val file: File,
+        val outputFormat: MediaOutputFormat,
+    )
+
     suspend fun execute(
         jobId: String,
         rawInput: String,
@@ -43,6 +51,7 @@ class DownloadJobRunner(
         val jobTempDir = File(container.appContext.cacheDir, "jobs/$jobId").apply { mkdirs() }
         var lastProgressEmitMs = 0L
         var lastPercent = -1
+        var activePlatform: MediaPlatform? = null
 
         fun emitThrottledProgress(
             title: String,
@@ -54,10 +63,8 @@ class DownloadJobRunner(
             val nowMs = SystemClock.elapsedRealtime()
             val pct = percent ?: -1
             if (force ||
-                indeterminate ||
-                nowMs - lastProgressEmitMs >= PROGRESS_THROTTLE_MS ||
-                (pct >= 0 && pct - lastPercent >= 2) ||
-                pct == 100
+                (nowMs - lastProgressEmitMs >= PROGRESS_THROTTLE_MS &&
+                    (indeterminate || pct != lastPercent || pct == 100))
             ) {
                 lastProgressEmitMs = nowMs
                 if (pct >= 0) lastPercent = pct
@@ -70,19 +77,26 @@ class DownloadJobRunner(
                 ReelLog.stage(jobId, "cold_start_to_worker", ReelLog.elapsedMsSince(entryElapsedNs))
             }
 
-            // Stage 1: Parse & sanitise URL (plus follow /share/... redirects if needed)
+            // Stage 1: Parse & sanitise URL (plus follow share redirects if needed)
             val parseStartNs = SystemClock.elapsedRealtimeNanos()
-            val canonical = when (val initial = ReelUrlParser.parse(rawInput)) {
+            val canonical = when (val initial = MediaUrlParser.parse(rawInput)) {
                 is ParseResult.Canonical -> initial
                 is ParseResult.ShareLink -> {
-                    emitThrottledProgress("Resolving share link…", "Following Instagram redirect", null, true, force = true)
+                    activePlatform = initial.platform
+                    emitThrottledProgress(
+                        title = "Resolving share link…",
+                        text = "Following ${initial.platform.displayName} redirect",
+                        percent = null,
+                        indeterminate = true,
+                        force = true,
+                    )
                     when (val redirected = container.shareLinkResolver.resolve(initial.shareUrl)) {
                         is ParseResult.Canonical -> redirected
                         is ParseResult.ShareLink -> {
                             notifier.notifyError(
                                 notificationId = resultNotificationId,
                                 title = "Invalid link",
-                                reason = "Share link did not point to an Instagram reel.",
+                                reason = "Share link did not point to a supported video or GIF.",
                                 retryRawInput = null,
                             )
                             return
@@ -98,23 +112,26 @@ class DownloadJobRunner(
                     return
                 }
             }
+            activePlatform = canonical.platform
             ReelLog.stage(
-                jobId,
-                "parse",
-                elapsedSinceNs(parseStartNs),
-                "shortcode=${canonical.shortcode}",
+                jobId = jobId,
+                stage = "parse",
+                elapsedMs = elapsedSinceNs(parseStartNs),
+                detail = "platform=${canonical.platform.name} id=${canonical.mediaId} preferGif=${canonical.preferGif}",
             )
 
             // Stage 2: Deduplicate unless user explicitly clicked "Re-download"
             if (!forceRedownload) {
-                val existingUri = container.historyStore.findExistingCompletedUri(canonical.shortcode)
-                if (existingUri != null) {
-                    ReelLog.info(jobId, "Deduplicated shortcode=${canonical.shortcode}")
+                val existing = findExistingForCanonical(canonical)
+                if (existing != null) {
+                    val (existingUri, existingFormat) = existing
+                    ReelLog.info(jobId, "Deduplicated ${canonical.platform.name} id=${canonical.mediaId} (${existingFormat.extension})")
                     notifier.notifyAlreadyDownloaded(
                         notificationId = resultNotificationId,
-                        shortcode = canonical.shortcode,
+                        mediaLabel = "${canonical.platform.displayName} ${canonical.mediaId}",
                         existingUri = existingUri,
                         rawInput = rawInput,
+                        outputFormat = existingFormat,
                     )
                     return
                 }
@@ -122,144 +139,83 @@ class DownloadJobRunner(
 
             // Stage 3: Resolve media URL(s)
             emitThrottledProgress(
-                title = "Downloading reel…",
-                text = "Finding highest quality stream (${canonical.shortcode})",
+                title = "Downloading ${canonical.platform.displayName}…",
+                text = "Finding highest quality stream (${canonical.mediaId})",
                 percent = null,
                 indeterminate = true,
                 force = true,
             )
             val resolveStartNs = SystemClock.elapsedRealtimeNanos()
-            val resolvedOutcome = container.reelResolver.resolve(canonical.shortcode, canonical.canonicalUrl)
+            val resolvedOutcome = container.mediaResolver.resolve(
+                ExtractRequest(
+                    platform = canonical.platform,
+                    mediaId = canonical.mediaId,
+                    canonicalUrl = canonical.canonicalUrl,
+                    preferGif = canonical.preferGif,
+                    extraHint = canonical.extraHint,
+                )
+            )
             val resolveElapsedMs = elapsedSinceNs(resolveStartNs)
 
             val media = when (resolvedOutcome) {
-                is ReelResolveOutcome.Success -> {
+                is MediaResolveOutcome.Success -> {
                     ReelLog.stage(
-                        jobId,
-                        "resolve",
-                        resolveElapsedMs,
-                        "extractor=${resolvedOutcome.extractorUsed} res=${resolvedOutcome.media.width}x${resolvedOutcome.media.height} mode=${resolvedOutcome.media.modeLabel}",
+                        jobId = jobId,
+                        stage = "resolve",
+                        elapsedMs = resolveElapsedMs,
+                        detail = "extractor=${resolvedOutcome.extractorUsed} mode=${mediaMode(resolvedOutcome.media)} " +
+                            "format=${resolvedOutcome.media.outputFormat.extension} " +
+                            "res=${resolvedOutcome.media.width}x${resolvedOutcome.media.height}",
                     )
                     resolvedOutcome.media
                 }
-                is ReelResolveOutcome.Failure -> {
-                    ReelLog.warn(
-                        jobId,
-                        "resolve failed elapsedMs=$resolveElapsedMs attempts=${resolvedOutcome.attemptSummaries.joinToString(" | ")}",
+                is MediaResolveOutcome.Failure -> {
+                    ReelLog.stage(
+                        jobId = jobId,
+                        stage = "resolve_failed",
+                        elapsedMs = resolveElapsedMs,
+                        detail = resolvedOutcome.attemptSummaries.joinToString("; "),
                     )
-                    notifyResolveFailure(resultNotificationId, resolvedOutcome.reason, rawInput)
+                    notifyResolveFailure(resultNotificationId, canonical.platform, resolvedOutcome.reason, rawInput)
                     return
                 }
             }
 
-            // Stage 4: Download (+ optional DASH lossless mux)
-            val finalMp4 = File(jobTempDir, "final_${canonical.shortcode}.mp4")
-            val dlStartNs = SystemClock.elapsedRealtimeNanos()
+            // Stage 4: Download (+ optional DASH mux or MP4-to-GIF transcode)
+            val prepared = prepareMedia(
+                jobId = jobId,
+                canonical = canonical,
+                media = media,
+                jobTempDir = jobTempDir,
+                emitProgress = ::emitThrottledProgress,
+            )
 
-            suspend fun downloadProgressive(
-                url: String,
-                headers: Map<String, String>,
-                stageName: String,
-                startNs: Long,
-            ) {
-                val dlResult = container.chunkDownloader.download(
-                    url = url,
-                    headers = headers,
-                    destFile = finalMp4,
-                ) { downloaded, total ->
-                    val pct = if (total > 0L) ((downloaded * 100L) / total).toInt() else null
-                    emitThrottledProgress("Downloading…", formatProgressText(downloaded, total), pct, pct == null)
-                }
-                ReelLog.stage(
-                    jobId,
-                    stageName,
-                    elapsedSinceNs(startNs),
-                    "bytes=${dlResult.bytesWritten} chunks=${dlResult.chunkCount} mode=progressive",
-                )
-            }
-
-            when (media) {
-                is ResolvedMedia.Progressive -> {
-                    downloadProgressive(media.url, media.headers, "download", dlStartNs)
-                }
-
-                is ResolvedMedia.DashMux -> {
-                    val videoPart = File(jobTempDir, "dash_video.mp4")
-                    val audioPart = File(jobTempDir, "dash_audio.mp4")
-                    val videoBytes = AtomicLong(0L)
-                    val audioBytes = AtomicLong(0L)
-                    val videoTotal = AtomicLong(0L)
-                    val audioTotal = AtomicLong(0L)
-
-                    fun updateCombinedProgress() {
-                        val dl = videoBytes.get() + audioBytes.get()
-                        val tot = videoTotal.get() + audioTotal.get()
-                        val pct = if (tot > 0L && videoTotal.get() > 0L && audioTotal.get() > 0L) {
-                            ((dl * 100L) / tot).toInt()
-                        } else {
-                            null
-                        }
-                        emitThrottledProgress("Downloading…", formatProgressText(dl, tot), pct, pct == null)
-                    }
-
-                    val (vRes, aRes) = coroutineScope {
-                        val vJob = async {
-                            container.chunkDownloader.download(media.videoUrl, media.headers, videoPart) { d, t ->
-                                videoBytes.set(d)
-                                if (t > 0L) videoTotal.set(t)
-                                updateCombinedProgress()
-                            }
-                        }
-                        val aJob = async {
-                            container.chunkDownloader.download(media.audioUrl, media.headers, audioPart) { d, t ->
-                                audioBytes.set(d)
-                                if (t > 0L) audioTotal.set(t)
-                                updateCombinedProgress()
-                            }
-                        }
-                        vJob.await() to aJob.await()
-                    }
-                    ReelLog.stage(
-                        jobId,
-                        "download",
-                        elapsedSinceNs(dlStartNs),
-                        "bytes=${vRes.bytesWritten + aRes.bytesWritten} chunks=${vRes.chunkCount}+${aRes.chunkCount} mode=dash",
-                    )
-
-                    emitThrottledProgress("Merging video & audio…", "Lossless MP4 stream copy", null, true, force = true)
-                    val muxStartNs = SystemClock.elapsedRealtimeNanos()
-                    try {
-                        MediaMuxerHelper.mux(videoPart, audioPart, finalMp4)
-                        ReelLog.stage(jobId, "mux", elapsedSinceNs(muxStartNs), "bytes=${finalMp4.length()}")
-                    } catch (muxErr: MuxException) {
-                        val fallback = media.fallbackProgressive
-                            ?: throw muxErr
-                        ReelLog.warn(
-                            jobId,
-                            "DASH mux unsupported (${muxErr.message}); falling back to progressive MP4",
-                        )
-                        videoPart.delete()
-                        audioPart.delete()
-                        downloadProgressive(
-                            fallback.url,
-                            fallback.headers,
-                            "download_fallback",
-                            SystemClock.elapsedRealtimeNanos(),
-                        )
-                    }
-                }
-            }
-
-            // Stage 5: Save to MediaStore.Downloads
-            emitThrottledProgress("Saving to Downloads…", "Writing ${canonical.shortcode}", 100, false, force = true)
+            // Stage 5: Save into MediaStore Downloads
+            emitThrottledProgress(
+                title = if (prepared.outputFormat == MediaOutputFormat.GIF) "Saving GIF…" else "Saving video…",
+                text = "Writing to Downloads",
+                percent = 100,
+                indeterminate = false,
+                force = true,
+            )
             val saveStartNs = SystemClock.elapsedRealtimeNanos()
-            val saved = container.mediaStoreSaver.saveToDownloads(finalMp4, canonical.shortcode)
-            container.historyStore.recordSuccess(canonical.shortcode, saved.uri)
+            val saved = container.mediaStoreSaver.saveToDownloads(
+                sourceFile = prepared.file,
+                prefix = canonical.platform.filePrefix,
+                mediaId = canonical.mediaId,
+                outputFormat = prepared.outputFormat,
+            )
+            container.historyStore.recordSuccess(
+                platform = canonical.platform,
+                mediaId = canonical.mediaId,
+                outputFormat = prepared.outputFormat,
+                uri = saved.uri,
+            )
             ReelLog.stage(
-                jobId,
-                "save",
-                elapsedSinceNs(saveStartNs),
-                "file=${saved.displayName} bytes=${saved.sizeBytes}",
+                jobId = jobId,
+                stage = "save",
+                elapsedMs = elapsedSinceNs(saveStartNs),
+                detail = "file=${saved.displayName} bytes=${saved.sizeBytes} mime=${prepared.outputFormat.mimeType}",
             )
             ReelLog.stage(jobId, "total", elapsedSinceNs(jobStartNs), "file=${saved.displayName}")
 
@@ -268,6 +224,7 @@ class DownloadJobRunner(
                 notificationId = resultNotificationId,
                 displayName = saved.displayName,
                 mediaUri = saved.uri,
+                outputFormat = saved.outputFormat,
                 resolutionLabel = resLabel,
             )
         } catch (c: CancellationException) {
@@ -283,9 +240,10 @@ class DownloadJobRunner(
             )
         } catch (e: RateLimitedException) {
             ReelLog.warn(jobId, "Rate limited during download", e)
+            val platformLabel = activePlatform?.displayName ?: "host"
             notifier.notifyError(
                 resultNotificationId,
-                "Rate limited by Instagram",
+                "Rate limited by $platformLabel",
                 e.message ?: "Too many requests. Wait briefly and tap Retry.",
                 rawInput,
             )
@@ -318,13 +276,227 @@ class DownloadJobRunner(
         }
     }
 
+    private suspend fun findExistingForCanonical(
+        canonical: ParseResult.Canonical,
+    ): Pair<android.net.Uri, MediaOutputFormat>? {
+        if (canonical.preferGif || canonical.platform == MediaPlatform.GIF) {
+            val gifUri = container.historyStore.findExistingCompletedUri(
+                canonical.platform,
+                canonical.mediaId,
+                MediaOutputFormat.GIF,
+            ) ?: return null
+            return gifUri to MediaOutputFormat.GIF
+        }
+        if (canonical.platform == MediaPlatform.TWITTER || canonical.platform == MediaPlatform.REDDIT) {
+            val found = container.historyStore.findAnyExistingCompleted(canonical.platform, canonical.mediaId)
+                ?: return null
+            return found.uri to found.outputFormat
+        }
+        val mp4Uri = container.historyStore.findExistingCompletedUri(
+            canonical.platform,
+            canonical.mediaId,
+            MediaOutputFormat.MP4,
+        ) ?: return null
+        return mp4Uri to MediaOutputFormat.MP4
+    }
+
+    private suspend fun prepareMedia(
+        jobId: String,
+        canonical: ParseResult.Canonical,
+        media: ResolvedMedia,
+        jobTempDir: File,
+        emitProgress: (String, String, Int?, Boolean, Boolean) -> Unit,
+    ): PreparedMedia {
+        return when (media) {
+            is ResolvedMedia.Progressive -> {
+                downloadProgressiveMedia(jobId, canonical, media, jobTempDir, emitProgress)
+            }
+            is ResolvedMedia.DashMux -> {
+                try {
+                    downloadAndMuxDash(jobId, canonical, media, jobTempDir, emitProgress)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    val fallback = media.fallbackProgressive ?: throw e
+                    ReelLog.warn(jobId, "DASH download/mux failed, falling back to progressive stream", e)
+                    downloadProgressiveMedia(jobId, canonical, fallback, jobTempDir, emitProgress)
+                }
+            }
+            is ResolvedMedia.Mp4ToGif -> {
+                val dlTitle = "Downloading ${canonical.platform.displayName} GIF…"
+                val srcMp4 = File(jobTempDir, "gif_src_${canonical.mediaId}.mp4")
+                downloadSingleFile(
+                    url = media.videoUrl,
+                    headers = media.headers,
+                    destFile = srcMp4,
+                    title = dlTitle,
+                    jobId = jobId,
+                    emitProgress = emitProgress,
+                )
+
+                val outGif = File(jobTempDir, "encoded_${canonical.mediaId}.gif")
+                val encodeStartNs = SystemClock.elapsedRealtimeNanos()
+                return try {
+                    emitProgress("Converting to GIF…", "Encoding ${canonical.mediaId}.gif", 0, false, true)
+                    GifTranscoder.transcodeMp4ToGif(srcMp4, outGif) { pct ->
+                        emitProgress("Converting to GIF…", "Encoding GIF ($pct%)", pct, false, false)
+                    }
+                    ReelLog.stage(
+                        jobId = jobId,
+                        stage = "gif_transcode",
+                        elapsedMs = elapsedSinceNs(encodeStartNs),
+                        detail = "bytes=${outGif.length()}",
+                    )
+                    PreparedMedia(outGif, MediaOutputFormat.GIF)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    val fallback = media.fallbackMp4
+                    if (srcMp4.length() > 0L) {
+                        ReelLog.warn(jobId, "GIF transcode failed, keeping downloaded MP4", e)
+                        PreparedMedia(srcMp4, MediaOutputFormat.MP4)
+                    } else if (fallback != null) {
+                        ReelLog.warn(jobId, "GIF transcode failed, falling back to MP4", e)
+                        downloadProgressiveMedia(jobId, canonical, fallback, jobTempDir, emitProgress)
+                    } else {
+                        throw e
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadProgressiveMedia(
+        jobId: String,
+        canonical: ParseResult.Canonical,
+        media: ResolvedMedia.Progressive,
+        jobTempDir: File,
+        emitProgress: (String, String, Int?, Boolean, Boolean) -> Unit,
+    ): PreparedMedia {
+        val ext = media.outputFormat.extension
+        val destFile = File(jobTempDir, "raw_${canonical.mediaId}.$ext")
+        val title = if (media.outputFormat == MediaOutputFormat.GIF) {
+            "Downloading GIF…"
+        } else {
+            "Downloading ${canonical.platform.displayName}…"
+        }
+        downloadSingleFile(
+            url = media.url,
+            headers = media.headers,
+            destFile = destFile,
+            title = title,
+            jobId = jobId,
+            emitProgress = emitProgress,
+        )
+        return PreparedMedia(destFile, media.outputFormat)
+    }
+
+    private suspend fun downloadSingleFile(
+        url: String,
+        headers: Map<String, String>,
+        destFile: File,
+        title: String,
+        jobId: String,
+        emitProgress: (String, String, Int?, Boolean, Boolean) -> Unit,
+    ) {
+        val dlStartNs = SystemClock.elapsedRealtimeNanos()
+        val result = container.chunkDownloader.download(
+            url = url,
+            headers = headers,
+            destFile = destFile,
+        ) { downloaded, total ->
+            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else null
+            emitProgress(
+                title,
+                formatProgressText(downloaded, total),
+                pct,
+                total <= 0L,
+                false,
+            )
+        }
+        ReelLog.stage(
+            jobId = jobId,
+            stage = "download",
+            elapsedMs = elapsedSinceNs(dlStartNs),
+            detail = "bytes=${result.bytesWritten} chunks=${result.chunkCount}",
+        )
+    }
+
+    private suspend fun downloadAndMuxDash(
+        jobId: String,
+        canonical: ParseResult.Canonical,
+        media: ResolvedMedia.DashMux,
+        jobTempDir: File,
+        emitProgress: (String, String, Int?, Boolean, Boolean) -> Unit,
+    ): PreparedMedia {
+        val dlStartNs = SystemClock.elapsedRealtimeNanos()
+        val videoFile = File(jobTempDir, "video_part.mp4")
+        val audioFile = File(jobTempDir, "audio_part.m4a")
+        val vDl = AtomicLong(0L)
+        val aDl = AtomicLong(0L)
+        val vTot = AtomicLong(0L)
+        val aTot = AtomicLong(0L)
+
+        fun updateCombinedProgress() {
+            val downloaded = vDl.get() + aDl.get()
+            val total = if (vTot.get() > 0L && aTot.get() > 0L) vTot.get() + aTot.get() else -1L
+            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else null
+            emitProgress(
+                "Downloading ${canonical.platform.displayName}…",
+                formatProgressText(downloaded, total),
+                pct,
+                total <= 0L,
+                false,
+            )
+        }
+
+        coroutineScope {
+            val videoJob = async {
+                container.chunkDownloader.download(media.videoUrl, media.headers, videoFile) { d, t ->
+                    vDl.set(d)
+                    if (t > 0L) vTot.set(t)
+                    updateCombinedProgress()
+                }
+            }
+            val audioJob = async {
+                container.chunkDownloader.download(media.audioUrl, media.headers, audioFile) { d, t ->
+                    aDl.set(d)
+                    if (t > 0L) aTot.set(t)
+                    updateCombinedProgress()
+                }
+            }
+            videoJob.await()
+            audioJob.await()
+        }
+        ReelLog.stage(
+            jobId = jobId,
+            stage = "download",
+            elapsedMs = elapsedSinceNs(dlStartNs),
+            detail = "dash_video=${videoFile.length()} dash_audio=${audioFile.length()}",
+        )
+
+        emitProgress("Merging audio & video…", "Lossless stream mux", null, true, true)
+        val muxStartNs = SystemClock.elapsedRealtimeNanos()
+        val muxedFile = File(jobTempDir, "muxed_${canonical.mediaId}.mp4")
+        MediaMuxerHelper.mux(videoFile, audioFile, muxedFile)
+        ReelLog.stage(
+            jobId = jobId,
+            stage = "mux",
+            elapsedMs = elapsedSinceNs(muxStartNs),
+            detail = "bytes=${muxedFile.length()}",
+        )
+        return PreparedMedia(muxedFile, MediaOutputFormat.MP4)
+    }
+
+    private fun mediaMode(media: ResolvedMedia): String = media.modeLabel
+
     private fun notifyParseError(notificationId: Int, invalid: ParseResult.Invalid) {
         val title = when (invalid.reason) {
-            InvalidUrlReason.NOT_INSTAGRAM_HOST -> "Not an Instagram link"
-            InvalidUrlReason.UNSUPPORTED_PATH -> "Unsupported Instagram link"
+            InvalidUrlReason.UNSUPPORTED_HOST -> "Unsupported link"
+            InvalidUrlReason.UNSUPPORTED_PATH -> "Unsupported media URL"
             InvalidUrlReason.EMPTY_INPUT,
             InvalidUrlReason.NO_URL_FOUND,
-            InvalidUrlReason.INVALID_SHORTCODE,
+            InvalidUrlReason.INVALID_MEDIA_ID,
             InvalidUrlReason.MALFORMED_URL -> "Invalid link"
         }
         notifier.notifyError(
@@ -337,17 +509,23 @@ class DownloadJobRunner(
 
     private fun notifyResolveFailure(
         notificationId: Int,
+        platform: MediaPlatform,
         failure: ResolveFailure,
         rawInput: String,
     ) {
+        val cookieHint = if (platform == MediaPlatform.INSTAGRAM || platform == MediaPlatform.TWITTER || platform == MediaPlatform.REDDIT) {
+            " (If private or gated, add your session cookie in cookies.txt.)"
+        } else {
+            ""
+        }
         val (title, detail, allowRetry) = when (failure) {
             is ResolveFailure.DeletedOrPrivate -> Triple(
-                "Reel unavailable",
-                "${failure.detail} (If private, add your session cookie in cookies.txt.)",
+                "${platform.displayName} media unavailable",
+                "${failure.detail}$cookieHint",
                 true,
             )
             is ResolveFailure.RateLimited -> Triple(
-                "Rate limited by Instagram",
+                "Rate limited by ${platform.displayName}",
                 failure.detail,
                 true,
             )
@@ -357,7 +535,7 @@ class DownloadJobRunner(
                 true,
             )
             is ResolveFailure.NoVideoFound -> Triple(
-                "No video in post",
+                "No downloadable media found",
                 failure.detail,
                 false,
             )
@@ -389,6 +567,6 @@ class DownloadJobRunner(
         (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L
 
     companion object {
-        private const val PROGRESS_THROTTLE_MS = 200L
+        private const val PROGRESS_THROTTLE_MS = 350L
     }
 }

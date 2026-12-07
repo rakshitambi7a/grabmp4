@@ -1,5 +1,16 @@
 package com.reelgrab.app.resolve
 
+import com.reelgrab.app.parse.MediaPlatform
+import com.reelgrab.app.parse.ParseResult
+
+data class ExtractRequest(
+    val platform: MediaPlatform,
+    val mediaId: String,
+    val canonicalUrl: String,
+    val preferGif: Boolean = false,
+    val extraHint: String? = null,
+)
+
 sealed interface ResolveFailure {
     data class DeletedOrPrivate(val detail: String) : ResolveFailure
     data class RateLimited(val detail: String) : ResolveFailure
@@ -10,12 +21,14 @@ sealed interface ResolveFailure {
 
 sealed interface ExtractResult {
     data class Success(val media: ResolvedMedia) : ExtractResult
+    data class Redirect(val target: ParseResult.Canonical) : ExtractResult
     data class Failure(val failure: ResolveFailure, val extractorName: String) : ExtractResult
 }
 
-interface ReelExtractor {
+interface MediaExtractor {
     val name: String
-    suspend fun extract(shortcode: String, canonicalUrl: String): ExtractResult
+    val supportedPlatforms: Set<MediaPlatform>
+    suspend fun extract(request: ExtractRequest): ExtractResult
 }
 
 internal fun isLoginRedirectUrl(url: String): Boolean {

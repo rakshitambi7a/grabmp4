@@ -1,5 +1,6 @@
 package com.reelgrab.app.resolve
 
+import com.reelgrab.app.parse.MediaPlatform
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,10 +15,12 @@ class EmbedPageExtractor(
     private val client: OkHttpClient,
     private val json: Json,
     private val config: ExtractorConfig = ExtractorConfig(),
-) : ReelExtractor {
+) : MediaExtractor {
     override val name: String = "Embed"
+    override val supportedPlatforms: Set<MediaPlatform> = setOf(MediaPlatform.INSTAGRAM)
 
-    override suspend fun extract(shortcode: String, canonicalUrl: String): ExtractResult {
+    override suspend fun extract(request: ExtractRequest): ExtractResult {
+        val shortcode = request.mediaId
         val urls = listOf(
             config.embedUrl(shortcode),
             config.postEmbedUrl(shortcode),
