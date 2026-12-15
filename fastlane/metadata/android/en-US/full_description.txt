@@ -1,0 +1,19 @@
+ReelGrab is a lightweight, headless Android share-target and link-handler utility. Share or open a supported link and ReelGrab resolves the highest-quality stream or native GIF and saves it straight to your public Download folder—with no app drawer clutter and zero tracking.
+
+Supported platforms:
+- Instagram (Reels, Posts, TV, and share links)
+- Twitter / X (Videos and animated GIFs)
+- YouTube (Watch, Shorts, Live, and youtu.be links)
+- Reddit (v.redd.it, i.redd.it, posts, crossposts, and share links)
+- GIF hosts (Giphy, Tenor, Imgur .gif/.gifv, and direct .gif URLs)
+
+Features:
+- Zero launcher UI: works directly from the Android share sheet or as a link handler.
+- Privacy-respecting URL cleanup: strips tracking query parameters (such as igsh, igshid, si, and utm_*) and unwraps redirect links.
+- Fast parallel downloads: multi-chunk HTTP range downloads with automatic retries and deduplication.
+- Lossless DASH muxing: combines video and audio streams locally using Android MediaMuxer without re-encoding.
+- Pure-Kotlin GIF conversion: converts MP4-only animated GIFs into true .gif files saved as image/gif.
+- Scoped storage: saves directly to Download/ via MediaStore with no storage permissions requested.
+
+Note for Android 13+:
+Because ReelGrab has no launcher UI to display a runtime permission dialog, progress and completion notifications are disabled by default until you enable Notifications in Android Settings -> Apps -> ReelGrab -> Notifications. Downloads still complete and save to your Download folder even if notifications are disabled.

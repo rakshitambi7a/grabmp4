@@ -55,7 +55,7 @@ make apk-size
 ```
 
 ### Configuration
-- **SDK version**: controlled by a single constant `androidSdk` in [gradle/libs.versions.toml](file:///Users/demo/Downloads/ReelGrab/gradle/libs.versions.toml) (used for both `compileSdk` and `targetSdk`), with `androidMinSdk = "31"`.
+- **SDK version**: controlled by a single constant `androidSdk` in [gradle/libs.versions.toml](gradle/libs.versions.toml) (used for both `compileSdk` and `targetSdk`), with `androidMinSdk = "31"`.
 - **Signing**: `scripts/ensure-keystore.sh` creates `keystore/reelgrab-release.jks` and `keystore.properties` (git-ignored) on first build. Override defaults with `REELGRAB_STORE_PASSWORD`, `REELGRAB_KEY_ALIAS`, `REELGRAB_KEY_PASSWORD`.
 
 ---
@@ -64,7 +64,7 @@ make apk-size
 
 No storage permissions are requested or required (`MediaStore.Downloads` with `IS_PENDING` handles scoped writes cleanly).
 
-Because the app has no visible UI to show a runtime permission dialog, grant notification permission once via `adb`:
+Because the app has no visible UI to show a runtime permission dialog, enable notifications in **Android Settings -> Apps -> ReelGrab -> Notifications**, or grant the permission once via `adb`:
 
 ```bash
 adb shell pm grant com.reelgrab.app android.permission.POST_NOTIFICATIONS
@@ -97,7 +97,7 @@ If the session expires or redirects to login, ReelGrab automatically clears the 
 
 Platforms periodically rotate persisted query IDs (`doc_id`), InnerTube client versions, or JSON field wrappers. All volatile constants live in one file:
 
-- [ExtractorConfig.kt](file:///Users/demo/Downloads/ReelGrab/app/src/main/java/com/reelgrab/app/resolve/ExtractorConfig.kt)
+- [ExtractorConfig.kt](app/src/main/java/com/reelgrab/app/resolve/ExtractorConfig.kt)
 
 1. Check `yt-dlp`'s corresponding extractor or inspect network requests in DevTools.
 2. Update constants in `ExtractorConfig.kt` (`polarisDocId`, `twitterTweetByRestIdEndpoint`, client versions, user agents, etc.).
@@ -140,3 +140,9 @@ adb shell am start -a android.intent.action.SEND -t text/plain \
 # Check Download/ output
 adb shell ls -la /sdcard/Download/
 ```
+
+---
+
+## License
+
+Licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).

@@ -1,0 +1,5 @@
+Initial release (v1.0.0):
+- Headless zero-UI share-target and link-handler for Instagram, Twitter/X, YouTube, Reddit, and GIF URLs
+- Parallel HTTP Range chunk downloading and lossless DASH muxing
+- Pure-Kotlin MP4-to-GIF conversion for animated GIFs
+- Direct saving to public Download/ via MediaStore with no storage permissions required
